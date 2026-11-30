@@ -8,3 +8,10 @@ reports/
 reporting/dist/
 *.log
 .DS_Store
+
+# Verification workflow artifacts
+/.verify-release-snapshots/
+/.release-verification-report.json
+/.release-verification-report-*.json
+dist/
+reporting/dist/
