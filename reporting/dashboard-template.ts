@@ -367,7 +367,7 @@ export function createDashboard(
     .history-footer[hidden] { display: none; }
     .history-footer p { margin: 0; color: var(--muted); font-size: 11px; }
     .history-unavailable { color: var(--muted); font-size: 11px; font-weight: 700; }
-    .comparison-controls { display: grid; grid-template-columns: minmax(220px, 1fr) minmax(220px, 1fr) minmax(260px, 1.35fr); gap: 10px; align-items: end; }
+    .comparison-controls { display: grid; grid-template-columns: minmax(200px, 1fr) minmax(200px, 1fr) auto; gap: 10px; align-items: end; }
     .comparison-field { display: grid; gap: 4px; color: var(--muted); font-size: 10.5px; font-weight: 700; }
     .comparison-field select { width: 100%; min-height: 34px; border: 1px solid var(--border); border-radius: 7px; padding: 6px 28px 6px 8px; background: var(--surface-2); color: var(--text); }
     .comparison-state { min-height: 34px; margin: 0; padding: 7px 9px; border-left: 3px solid var(--accent); background: rgba(8, 17, 31, .45); color: var(--muted); font-size: 11px; }
@@ -677,7 +677,7 @@ ${actionLinks}
     </div>
 
     <details class="panel secondary-panel" id="comparisonSection" aria-labelledby="comparisonTitle" open>
-      <summary><div class="panel-head"><h2 id="comparisonTitle">Compare executions</h2><p>Deterministic status and retry changes between two completed runs.</p></div></summary>
+      <summary><div class="panel-head"><h2 id="comparisonTitle">Compare executions</h2><p>Select two executions to compare status and retry changes.</p></div></summary>
       <div class="secondary-content">
         <div class="comparison-controls">
           <label class="comparison-field" for="comparisonBaseline">Baseline execution
@@ -1653,14 +1653,18 @@ ${actionLinks}
         runs.forEach((run) => {
           const option = document.createElement('option');
           option.value = run.runId;
-          option.textContent = run.runId + ' · ' + formatDate(run.startTime) + ' · ' + run.environment + (isDashboardAvailable(run) ? '' : ' · report unavailable');
+          const parts = dateParts(run.startTime);
+          option.textContent = parts.day + ' ' + parts.month + ', ' + parts.hour + ':' + parts.minute + ' ' + parts.dayPeriod + ' · ' + run.environment + (isDashboardAvailable(run) ? '' : ' · report unavailable');
           select.append(option);
         });
       });
-      const current = runs.find((run) => run.runId === report.run.id) || runs.at(-1);
+      // Do not automatically select the same run for both comparison roles
+      const currentRun = runs.find((run) => run.runId === report.run.id);
+      const current = currentRun || runs.at(-1);
       if (current) currentSelect.value = current.runId;
-      const earlier = runs.filter((run) => !current || run.startTime < current.startTime);
-      const baseline = [...earlier].reverse().find((run) => Array.isArray(run.tests)) || earlier.at(-1);
+      // Select a different run as baseline (not the current run)
+      const earlier = runs.filter((run) => run.runId !== currentSelect.value);
+      const baseline = earlier.length > 0 ? earlier[earlier.length - 1] : runs.at(-1);
       if (baseline) baselineSelect.value = baseline.runId;
       baselineSelect.addEventListener('change', renderComparison);
       currentSelect.addEventListener('change', renderComparison);
@@ -1777,17 +1781,30 @@ ${actionLinks}
       const baseline = runs.find((run) => run.runId === byId('comparisonBaseline').value);
       const current = runs.find((run) => run.runId === byId('comparisonCurrent').value);
       const state = byId('comparisonState');
-      state.className = 'comparison-state';
-      byId('comparisonMetrics').replaceChildren();
-      byId('comparisonFilters').replaceChildren();
-      byId('comparisonRows').replaceChildren();
-      byId('noComparisonRows').hidden = true;
+      // Centered empty state when fewer than two eligible executions exist
+      if (runs.length < 2) {
+        state.className = 'comparison-state';
+        state.classList.add('is-empty');
+        state.style.textAlign = 'center';
+        state.style.padding = '20px 0';
+        state.textContent = 'Insufficient historical data: at least two completed executions are required.';
+        activeComparison = undefined;
+        // Hide metrics, filters, and table
+        byId('comparisonMetrics').replaceChildren();
+        byId('comparisonFilters').replaceChildren();
+        byId('comparisonRows').replaceChildren();
+        byId('noComparisonRows').hidden = true;
+        return;
+      }
       if (!baseline || !current || baseline.runId === current.runId) {
         state.classList.add('is-empty');
-        state.textContent = runs.length < 2
-          ? 'Insufficient historical data: at least two completed executions are required.'
-          : 'Choose two different completed executions.';
+        state.textContent = 'Choose two different completed executions.';
         activeComparison = undefined;
+        // Hide metrics, filters, and table
+        byId('comparisonMetrics').replaceChildren();
+        byId('comparisonFilters').replaceChildren();
+        byId('comparisonRows').replaceChildren();
+        byId('noComparisonRows').hidden = true;
         return;
       }
       const result = compareExecutions(baseline, current);
@@ -1795,10 +1812,23 @@ ${actionLinks}
         state.classList.add('is-empty');
         state.textContent = 'Insufficient historical data: ' + result.reason;
         activeComparison = result;
+        // Hide metrics, filters, and table
+        byId('comparisonMetrics').replaceChildren();
+        byId('comparisonFilters').replaceChildren();
+        byId('comparisonRows').replaceChildren();
+        byId('noComparisonRows').hidden = true;
         return;
       }
       activeComparison = result;
-      const notes = ['Matched by stable ID, environment, project, browser and repeat context.'];
+      // Compute matched test count: tests present in both baseline and current runs
+      const baselineTestIds = (baseline.tests || []).map((t) => t.id);
+      const currentTestIds = (current.tests || []).map((t) => t.id);
+      const baselineKeysSet = new Set(baselineTestIds);
+      const currentKeysSet = new Set(currentTestIds);
+      let matchedCount = 0;
+      baselineTestIds.forEach((id) => { if (currentKeysSet.has(id)) matchedCount++; });
+      const note1 = matchedCount + ' tests matched by stable ID, environment, project, browser and repeat context.';
+      const notes = [note1];
       if (result.context.environmentChanged) {
         notes.push('Environments differ; tests are shown as missing rather than as status transitions.');
         state.classList.add('is-warning');
